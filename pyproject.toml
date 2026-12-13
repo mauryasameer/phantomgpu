@@ -1,7 +1,29 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "phantomgpu"
 dynamic = ["version"]
+description = "Run Python workloads on Colab GPUs."
+readme = "README.md"
 requires-python = ">=3.10"
+dependencies = [
+    "google-auth>=2.30",
+    "google-auth-oauthlib>=1.2",
+    "requests>=2.31",
+    "websocket-client>=1.7",
+]
+
+[project.scripts]
+phantomgpu = "phantomgpu.cli:main"
+
+[tool.setuptools.dynamic]
+version = { file = "VERSION" }
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["phantomgpu*"]
 
 [tool.ruff]
 line-length = 120

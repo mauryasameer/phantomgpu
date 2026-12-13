@@ -1,3 +1,10 @@
-# Runtime: standard library only. Dev/test tools:
+# Runtime
+google-auth==2.63.5
+google-auth-oauthlib==1.5.0
+requests==2.34.2
+websocket-client==1.9.2
+
+# Development and tests
 pytest==9.1.1
 ruff==0.11.2
+websockets==16.1.1

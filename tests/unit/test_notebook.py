@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-NOTEBOOK = Path(__file__).resolve().parents[2] / "colab_serve_hf.ipynb"
+NOTEBOOK = Path(__file__).resolve().parents[2] / "notebooks" / "colab_serve_hf.ipynb"
 
 
 @pytest.fixture(scope="module")
