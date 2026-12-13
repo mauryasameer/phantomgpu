@@ -1,4 +1,4 @@
-![phantomgpu: borrow a cloud GPU from your laptop](docs/assets/hero.png)
+![phantomgpu: borrow a cloud GPU from your laptop](https://raw.githubusercontent.com/mauryasameer/phantomgpu/main/docs/assets/hero.png)
 
 # phantomgpu
 
