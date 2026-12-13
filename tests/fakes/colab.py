@@ -3,13 +3,17 @@ import base64
 import hashlib
 import json
 import struct
+import subprocess
+import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from queue import SimpleQueue
 from threading import Thread
-from typing import Any
+from typing import Any, TextIO
 from urllib.parse import parse_qs, unquote, urlsplit
 from uuid import uuid4
 
@@ -27,9 +31,16 @@ class RecordedRequest:
 
 
 class FakeColab:
-    def __init__(self, *, token_lifetime: float = 3600, eligible: tuple[str, ...] = ("T4", "L4", "A100", "G4")) -> None:
+    def __init__(
+        self,
+        *,
+        token_lifetime: float = 3600,
+        eligible: tuple[str, ...] = ("T4", "L4", "A100", "G4"),
+        exec_real: bool = False,
+    ) -> None:
         self.token_lifetime = token_lifetime
         self.eligible = eligible
+        self.exec_real = exec_real
         self.create_failures: list[tuple[int, str]] = []
         self.retry_after: str | None = None
         self.pending_waits = 0
@@ -244,7 +255,11 @@ class _JupyterHandler(_Handler):
             self._websocket(request.query["session_id"][0])
         elif request.path.startswith("/api/contents/"):
             path = request.path.removeprefix("/api/contents/")
-            document = self.server.fake.contents.get(path)
+            fake = self.server.fake
+            document = fake.contents.get(path)
+            if fake.exec_real and (local := Path("/") / path).is_file():
+                content = base64.b64encode(local.read_bytes()).decode()
+                document = {"type": "file", "format": "base64", "content": content}
             if document is None:
                 self._reply(404)
             elif document["type"] == "file" and request.query != {"format": ["base64"], "type": ["file"]}:
@@ -282,6 +297,13 @@ class _JupyterHandler(_Handler):
         elif request.body["type"] == "file" and request.body.get("format") != "base64":
             self._reply(400)
         else:
+            if self.server.fake.exec_real:
+                # Real execution uses the absolute scratch paths that job tests pass to the runtime.
+                local = Path("/") / path
+                if request.body["type"] == "directory":
+                    local.mkdir(exist_ok=True)
+                else:
+                    local.write_bytes(base64.b64decode(request.body["content"]))
             contents[path] = request.body
             self._reply(201, {"path": path, "type": request.body["type"]})
 
@@ -326,6 +348,10 @@ class _JupyterHandler(_Handler):
             if kind == "kernel_info_request":
                 messages = [_message(request, "kernel_info_reply", {"status": "ok"}, "shell")]
             elif kind == "execute_request":
+                if fake.exec_real:
+                    for message in _execute_real(request):
+                        self._send_frame(1, json.dumps(message).encode())
+                    continue
                 messages = _execute(request, fake.idle_first)
                 if fake.drop_websocket:
                     fake.drop_websocket = False
@@ -363,6 +389,47 @@ class _JupyterHandler(_Handler):
 
 def _message(request: dict[str, Any], kind: str, content: dict[str, Any], channel: str = "iopub") -> dict[str, Any]:
     return {"header": {"msg_type": kind}, "parent_header": request["header"], "content": content, "channel": channel}
+
+
+def _execute_real(request: dict[str, Any]) -> Iterator[dict[str, Any]]:
+    output: SimpleQueue[tuple[str, str] | None] = SimpleQueue()
+
+    def read_stream(name: str, stream: TextIO) -> None:
+        for line in stream:
+            output.put((name, line))
+        output.put(None)
+
+    with subprocess.Popen(
+        [sys.executable, "-u", "-c", request["content"]["code"]],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        errors="replace",
+    ) as process:
+        assert process.stdout is not None and process.stderr is not None
+        Thread(target=read_stream, args=("stdout", process.stdout), daemon=True).start()
+        Thread(target=read_stream, args=("stderr", process.stderr), daemon=True).start()
+        try:
+            open_streams = 2
+            while open_streams:
+                item = output.get()
+                if item is None:
+                    open_streams -= 1
+                else:
+                    name, line = item
+                    yield _message(request, "stream", {"name": name, "text": line})
+            code = process.wait()
+        finally:
+            if process.poll() is None:
+                process.kill()
+
+    reply = {"status": "ok"}
+    if code:
+        error = {"ename": "SubprocessError", "evalue": f"Fake kernel exited with status {code}", "traceback": []}
+        reply = {"status": "error", **error}
+        yield _message(request, "error", error)
+    yield _message(request, "execute_reply", reply, "shell")
+    yield _message(request, "status", {"execution_state": "idle"})
 
 
 def _execute(request: dict[str, Any], idle_first: bool) -> list[dict[str, Any]]:
