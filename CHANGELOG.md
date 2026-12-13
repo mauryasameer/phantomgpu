@@ -4,6 +4,8 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-13
+
 ### Added
 - Installable `phantomgpu` package (`pyproject.toml`, Python >= 3.10) with core interfaces (`ComputeProvider`, `Runtime`, `ColabDevice`, `ExecutionEvent`) and typed exceptions.
 - OAuth desktop client setup, validation, and login (`phantomgpu/auth.py`, `setup` wizard with `--client-secret` shortcut, `login`, `0600` credential storage, automatic token refresh).
