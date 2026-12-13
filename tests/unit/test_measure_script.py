@@ -245,7 +245,7 @@ def test_rejects_options_from_other_modes(script: ModuleType, argv: list[str]) -
     assert exit_info.value.code == 2
 
 
-def test_live_caps_match_the_plan(script: ModuleType) -> None:
+def test_live_timing_defaults(script: ModuleType) -> None:
     assert script.LIVE.self_stop_cap == 50 * 60
     assert script.LIVE.self_stop_window == 45 * 60
     assert script.LIVE.idle_cap == 45 * 60

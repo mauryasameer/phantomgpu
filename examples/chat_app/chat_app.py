@@ -2,9 +2,9 @@
 
 The browser talks only to this server on 127.0.0.1; this server adds the API key
 and forwards to the chosen backend, streaming tokens back. Backends are re-read
-from .env on every refresh, so a new Colab tunnel URL needs no restart.
+from examples/chat_app/.env on every refresh, so a new Colab tunnel URL needs no restart.
 
-Run:  python chat_app.py   then open http://127.0.0.1:7860
+Run:  python examples/chat_app/chat_app.py   then open http://127.0.0.1:7860
 """
 
 import json

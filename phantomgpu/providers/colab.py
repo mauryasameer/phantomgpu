@@ -148,13 +148,13 @@ class ColabProvider(ComputeProvider):
 
     def runtime(
         self,
-        accelerator: str | ColabDevice,
+        device: str | ColabDevice,
         *,
         shape: str = "SHAPE_STANDARD",
         create_timeout: float = 300,
         mode: str = "attached",
     ) -> ColabRuntime:
-        accelerator = (accelerator.accelerator if isinstance(accelerator, ColabDevice) else accelerator).upper()
+        accelerator = (device.accelerator if isinstance(device, ColabDevice) else device).upper()
         eligible = self.accelerators()
         available = ", ".join(eligible)
         if accelerator not in eligible:
@@ -305,7 +305,9 @@ class ColabRuntime(Runtime):
         _check_response(response)
         data = base64.b64decode(response.json()["content"])
         _check_file_size(len(data))
-        Path(local).write_bytes(data)
+        destination = Path(local)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(data)
 
     def _open_socket(self, deadline: float, *, reconnect: bool) -> websocket.WebSocket:
         base, headers = self._connection(deadline=deadline, refresh=reconnect)
