@@ -4,6 +4,9 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ## [Unreleased]
 
+### Added
+- README hero banner (`docs/assets/hero.png`, plus a text-free variant).
+
 ### Changed
 - Renamed the project from colab-gpu-bridge to phantomgpu.
 
