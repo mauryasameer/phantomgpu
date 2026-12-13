@@ -80,8 +80,10 @@ function bubble(cls, text) {
 async function loadModels() {
   $("status").textContent = "connecting…";
   const { backends } = await (await fetch("/api/models")).json();
+  const picker = $("model");
+  const selected = picker.value;
   $("status").innerHTML = "";
-  $("model").innerHTML = "";
+  picker.innerHTML = "";
   if (!backends.length) {
     $("status").textContent = "no backend configured";
     bubble("err", "No backend in .env. Set COLAB_BASE_URL (from the notebook) and/or LOCAL_BASE_URL, then press ↻.");
@@ -98,8 +100,9 @@ async function loadModels() {
     const group = document.createElement("optgroup");
     group.label = b.name;
     for (const m of b.models) group.appendChild(new Option(m, JSON.stringify([b.name, m])));
-    $("model").appendChild(group);
+    picker.appendChild(group);
   }
+  if (Array.from(picker.options).some((option) => option.value === selected)) picker.value = selected;
   const down = backends.filter((b) => b.error);
   if (down.length) bubble("err", down.map((b) => `${b.name} unreachable: ${b.error}`).join("\n") +
     (down.some((b) => b.name === "Colab GPU") ? "\nColab: is the notebook running and COLAB_BASE_URL current? Fix .env, then press ↻." : ""));
@@ -112,8 +115,8 @@ async function send(text) {
   $("send").disabled = true;
   const t0 = performance.now();
   let first = null, chunks = 0, reply = "";
-  const [backend, model] = JSON.parse($("model").value || "[]");
   try {
+    const [backend, model] = JSON.parse($("model").value || "[]");
     if (!model) throw new Error("no model selected");
     const res = await fetch("/api/chat", {
       method: "POST", headers: { "Content-Type": "application/json" },
@@ -123,6 +126,7 @@ async function send(text) {
     const reader = res.body.getReader();
     const dec = new TextDecoder();
     let buf = "";
+    let streamDone = false;
     for (;;) {
       const { value, done } = await reader.read();
       if (done) break;
@@ -130,7 +134,11 @@ async function send(text) {
       const lines = buf.split("\n");
       buf = lines.pop();
       for (const line of lines) {
-        if (!line.startsWith("data: ") || line === "data: [DONE]") continue;
+        if (!line.startsWith("data: ")) continue;
+        if (line.trimEnd() === "data: [DONE]") {
+          streamDone = true;
+          continue;
+        }
         const delta = JSON.parse(line.slice(6)).choices[0]?.delta?.content;
         if (!delta) continue;
         first ??= performance.now();
@@ -138,6 +146,7 @@ async function send(text) {
         $("log").scrollTop = $("log").scrollHeight;
       }
     }
+    if (!streamDone) throw new Error("stream ended early");
     msgs.push({ role: "assistant", content: reply });
     const gen = (performance.now() - (first ?? t0)) / 1000;
     const meta = document.createElement("span");
@@ -145,7 +154,8 @@ async function send(text) {
     meta.textContent = `${backend} · ${model} · first token ${((first - t0) / 1000).toFixed(1)}s · ~${(chunks / gen).toFixed(1)} tok/s`;
     out.appendChild(meta);
   } catch (e) {
-    out.className = "msg err"; out.textContent = "Error: " + e.message;
+    out.className = "msg err";
+    out.textContent = `${reply ? reply + "\n\n" : ""}Error: ${e.message}`;
     msgs.pop();
   } finally {
     $("send").disabled = false;
@@ -154,6 +164,7 @@ async function send(text) {
 
 $("form").addEventListener("submit", (e) => {
   e.preventDefault();
+  if ($("send").disabled) return;
   const text = $("input").value.trim();
   if (text) { $("input").value = ""; send(text); }
 });
