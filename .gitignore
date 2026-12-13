@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+
+# Environments and secrets
+.env
+.venv/
+venv/
+
+# Local AI-tool config (never committed)
+.claude/
+CLAUDE.md
+AGENTS.md
+GEMINI.md
+.mcp.json
+.codex/
+.gemini/
+.cursorrules
+
+# OS
+.DS_Store

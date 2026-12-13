@@ -1,0 +1,188 @@
+"""Local chat UI for models on a Colab GPU (and optionally a local Ollama).
+
+The browser talks only to this server on 127.0.0.1; this server adds the API key
+and forwards to the chosen backend, streaming tokens back. Backends are re-read
+from .env on every refresh, so a new Colab tunnel URL needs no restart.
+
+Run:  python chat_app.py   then open http://127.0.0.1:7860
+"""
+
+import json
+import logging
+import os
+import threading
+import time
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlparse
+
+HERE = Path(__file__).parent
+PORT = 7860
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+log = logging.getLogger("chat_app")
+
+
+def read_env() -> dict[str, str]:
+    """Values from .env, overridden by real environment variables."""
+    env = {}
+    path = HERE / ".env"
+    if path.exists():
+        for line in path.read_text().splitlines():
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                key, value = line.split("=", 1)
+                env[key.strip()] = value.strip()
+    return {**env, **os.environ}
+
+
+def backends() -> dict[str, tuple[str, str]]:
+    """Backend name -> (base_url, api_key), for each backend configured in .env."""
+    env = read_env()
+    found = {}
+    colab = env.get("COLAB_BASE_URL", "")
+    if colab and "xxxx" not in colab:
+        found["Colab GPU"] = (colab.rstrip("/"), env.get("COLAB_API_KEY", ""))
+    if env.get("LOCAL_BASE_URL"):
+        found["Local"] = (env["LOCAL_BASE_URL"].rstrip("/"), env.get("LOCAL_API_KEY", ""))
+    return found
+
+
+def upstream(base_url: str, api_key: str, path: str, body: bytes | None = None, timeout: int = 600):
+    req = urllib.request.Request(
+        f"{base_url}{path}",
+        data=body,
+        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+    )
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
+class ComputeMeter:
+    """Estimate remaining Colab compute units.
+
+    Colab has no public balance API, so this starts from COLAB_UNITS_BALANCE (copied
+    from Colab's Resources panel) and burns COLAB_UNITS_PER_HOUR only while the Colab
+    backend answers. Entering a new balance in .env restarts the estimate from it.
+    """
+
+    INTERVAL_S = 60
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.balance: float | None = None
+        self.burned = 0.0
+        self.online = False
+        self.last: float | None = None
+
+    def tick(self) -> dict:
+        env = read_env()
+        try:
+            balance = float(env["COLAB_UNITS_BALANCE"])
+            rate = float(env["COLAB_UNITS_PER_HOUR"])
+        except (KeyError, ValueError):
+            return {"configured": False}
+        online = False
+        colab = backends().get("Colab GPU")
+        if colab:
+            try:
+                with upstream(*colab, "/models", timeout=8):
+                    online = True
+            except (urllib.error.URLError, TimeoutError):
+                pass
+        now = time.monotonic()
+        with self.lock:
+            if balance != self.balance:
+                self.balance, self.burned = balance, 0.0
+            elif online and self.online and self.last is not None:
+                self.burned += rate * (now - self.last) / 3600
+            self.online, self.last = online, now
+            remaining = max(balance - self.burned, 0.0)
+        full = float(env.get("COLAB_UNITS_MONTHLY") or balance)
+        return {
+            "configured": True,
+            "remaining": round(remaining, 2),
+            "full": full,
+            "rate": rate,
+            "online": online,
+            "hours_left": round(remaining / rate, 1) if rate else None,
+        }
+
+    def run(self) -> None:
+        while True:
+            self.tick()
+            time.sleep(self.INTERVAL_S)
+
+
+meter = ComputeMeter()
+
+
+class Handler(BaseHTTPRequestHandler):
+    def _json(self, obj: dict, code: int = 200) -> None:
+        data = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self) -> None:
+        if self.path == "/":
+            page = (HERE / "chat.html").read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(page)))
+            self.end_headers()
+            self.wfile.write(page)
+        elif self.path == "/api/models":
+            result = []
+            for name, (url, key) in backends().items():
+                entry = {"name": name, "host": urlparse(url).netloc, "models": []}
+                try:
+                    with upstream(url, key, "/models", timeout=8) as resp:
+                        entry["models"] = [m["id"] for m in json.load(resp)["data"]]
+                except (urllib.error.URLError, TimeoutError) as exc:
+                    log.warning("%s unreachable: %s", name, exc)
+                    entry["error"] = str(exc)
+                result.append(entry)
+            self._json({"backends": result})
+        elif self.path == "/api/compute":
+            self._json(meter.tick())
+        else:
+            self.send_error(404)
+
+    def do_POST(self) -> None:
+        if self.path != "/api/chat":
+            self.send_error(404)
+            return
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        target = backends().get(body.pop("backend", ""))
+        if target is None:
+            self._json({"error": "unknown backend"}, 400)
+            return
+        body["stream"] = True
+        try:
+            resp = upstream(*target, "/chat/completions", json.dumps(body).encode())
+        except (urllib.error.URLError, TimeoutError) as exc:
+            log.warning("chat request failed: %s", exc)
+            self._json({"error": str(exc)}, 502)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        with resp:
+            for line in resp:
+                self.wfile.write(line)
+                self.wfile.flush()
+
+    def log_message(self, fmt: str, *args) -> None:
+        log.info(fmt, *args)
+
+
+if __name__ == "__main__":
+    for name, (url, _) in backends().items():
+        log.info("backend %s: %s", name, url)
+    threading.Thread(target=meter.run, daemon=True).start()
+    log.info("open http://127.0.0.1:%d", PORT)
+    ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
