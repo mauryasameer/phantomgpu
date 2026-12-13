@@ -4,6 +4,9 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ## [Unreleased]
 
+### Changed
+- Renamed the project from colab-gpu-bridge to phantomgpu.
+
 ## [0.1.0] - 2026-12-13
 
 ### Added

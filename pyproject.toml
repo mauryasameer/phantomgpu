@@ -1,5 +1,5 @@
 [project]
-name = "colab-gpu-bridge"
+name = "phantomgpu"
 dynamic = ["version"]
 requires-python = ">=3.10"
 
