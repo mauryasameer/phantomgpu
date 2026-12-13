@@ -8,6 +8,8 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
 
+from phantomgpu.auth import config_dir
+
 
 @dataclass
 class JournalEntry:
@@ -23,8 +25,7 @@ class JournalEntry:
 class Journal:
     def __init__(self, path: Path | None = None) -> None:
         if path is None:
-            config = Path(os.environ.get("PHANTOMGPU_HOME") or "~/.config/phantomgpu").expanduser()
-            path = config / "runtimes.json"
+            path = config_dir() / "runtimes.json"
         self._path = path
         self._lock_path = path.with_name(f"{path.name}.lock")
 
