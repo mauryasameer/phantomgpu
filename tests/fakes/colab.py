@@ -219,15 +219,18 @@ class _JupyterHandler(_Handler):
         if agent != "phantomgpu" or (websocket and origin) or "Authorization" in self.headers:
             self._reply(403)
             return False
-        if not fake.valid_token(self.headers.get(_PROXY_TOKEN)):
+        token = self.headers.get(_PROXY_TOKEN)
+        if token is None or not fake.valid_token(token):
             self._reply(401)
             return False
         if websocket and fake.reject_websocket_once:
             fake.reject_websocket_once = False
+            fake._expires.pop(token, None)
             self._reply(403)
             return False
         if not websocket and fake.reject_rest_once:
             fake.reject_rest_once = False
+            fake._expires.pop(token, None)
             self._reply(401)
             return False
         return True

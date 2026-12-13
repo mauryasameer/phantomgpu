@@ -6,6 +6,7 @@ import logging
 import os
 import random
 import re
+import ssl
 from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -208,21 +209,21 @@ class ColabProvider(ComputeProvider):
 
     def _cleanup_creation(self, request_id: str, existing: set[str], operation: str | None, name: str | None) -> None:
         try:
+            if name is None and operation is not None:
+                details = self._get(f"/v1/{operation}")
+                name = (details.get("metadata") or {}).get("runtime") or (details.get("response") or {}).get("name")
             if name is None:
-                if operation is not None:
-                    details = self._get(f"/v1/{operation}")
-                    name = details.get("metadata", {}).get("runtime")
-                else:
-                    new_names = set(self.list_runtimes()) - existing
-                    if len(new_names) == 1:
-                        name = new_names.pop()
+                new_names = set(self.list_runtimes()) - existing
+                if len(new_names) == 1:
+                    name = new_names.pop()
             if name is not None:
                 try:
-                    self._delete(name)
-                except Exception:
                     self._journal.update(request_id, name=name)
-                    raise
-                self._journal.remove(request_id)
+                except Exception:
+                    _LOGGER.debug("Could not journal the Colab runtime name for request %s.", request_id)
+                finally:
+                    self._delete(name)
+                    self._journal.remove(request_id)
                 return
         except Exception:
             _LOGGER.debug("Could not complete Colab runtime cleanup for request %s.", request_id)
@@ -244,7 +245,6 @@ class ColabRuntime(Runtime):
         self._session_id = str(uuid4())
         self._kernel_id: str | None = None
         self._socket: websocket.WebSocket | None = None
-        self._kernel_ready = False
         self._closed = False
 
     def _refresh_connection(self, *, deadline: float | None = None) -> None:
@@ -252,8 +252,10 @@ class ColabRuntime(Runtime):
 
     def _connection(self, *, deadline: float | None = None, refresh: bool = False) -> tuple[str, dict[str, str]]:
         if not refresh:
-            # Python 3.10 accepts up to six RFC 3339 fractional digits.
-            expires = re.sub(r"(\.\d{6})\d+", r"\1", self._connection_info["expireTime"]).replace("Z", "+00:00")
+            # Python 3.10 accepts fractional seconds with three or six digits.
+            expires = re.sub(
+                r"\.(\d+)", lambda match: "." + match[1][:6].ljust(6, "0"), self._connection_info["expireTime"]
+            ).replace("Z", "+00:00")
             refresh = datetime.fromisoformat(expires).timestamp() - time() < 300
         if refresh:
             self._refresh_connection(deadline=deadline)
@@ -360,7 +362,6 @@ class ColabRuntime(Runtime):
         socket.send(json.dumps(request))
         for message in self._receive(socket, request["header"]["msg_id"], deadline):
             if message["channel"] == "shell" and message["header"]["msg_type"] == "kernel_info_reply":
-                self._kernel_ready = True
                 return
 
     def _execute(self, code: str, deadline: float) -> Iterator[ExecutionEvent]:
@@ -382,9 +383,9 @@ class ColabRuntime(Runtime):
                 if self._socket is None:
                     self._socket = self._open_socket(deadline, reconnect=attempt > 0)
                 socket = self._socket
-                if not self._kernel_ready:
-                    self._wait_for_kernel(socket, deadline)
                 if not sent:
+                    # A half-closed idle socket can accept a write before recv reports EOF.
+                    self._wait_for_kernel(socket, deadline)
                     socket.settimeout(_remaining(deadline))
                     socket.send(json.dumps(request))
                     sent = True
@@ -409,7 +410,12 @@ class ColabRuntime(Runtime):
                         if error is not None:
                             raise RemoteError(error["ename"], error["evalue"], error["traceback"])
                         return
-            except (ConnectionError, websocket.WebSocketConnectionClosedException, websocket.WebSocketAddressException):
+            except (
+                ConnectionError,
+                ssl.SSLError,
+                websocket.WebSocketConnectionClosedException,
+                websocket.WebSocketAddressException,
+            ):
                 self._disconnect()
                 if attempt:
                     raise PhantomGPUError("Colab kernel websocket disconnected after reconnecting.") from None
@@ -437,12 +443,14 @@ class ColabRuntime(Runtime):
             raise PhantomGPUError("Colab kernel websocket failed.") from None
 
     def _disconnect(self) -> None:
-        if self._socket is not None:
-            self._socket.shutdown()
-            self._socket = None
+        socket, self._socket = self._socket, None
+        if socket is not None:
+            socket.shutdown()
 
     def close(self) -> None:
         if not self._closed:
-            self._disconnect()
-            self._provider.delete_runtime(self.name)
-            self._closed = True
+            try:
+                self._disconnect()
+            finally:
+                self._provider.delete_runtime(self.name)
+                self._closed = True
