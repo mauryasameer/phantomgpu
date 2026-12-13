@@ -23,6 +23,7 @@ classifiers = [
 dependencies = [
     "google-auth>=2.30",
     "google-auth-oauthlib>=1.2",
+    "oauthlib>=3.2",
     "requests>=2.31",
     "websocket-client>=1.7",
 ]

@@ -17,6 +17,7 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 - In-process fake Colab/Jupyter unit tests, opt-in live Colab test suite (`tests/live/test_live_colab.py`), and self-stop/idle/token-refresh measurement script (`scripts/measure_self_stop.py`).
 - GitHub Actions CI matrix running `ruff` and `pytest` on Python 3.10 and 3.12.
 - README hero banner (`docs/assets/hero.png`, plus a text-free variant).
+- MIT license, PyPI metadata, and a tag-triggered release workflow (PyPI trusted publishing + GitHub Release).
 
 ### Changed
 - Renamed the project from colab-gpu-bridge to phantomgpu.

@@ -366,6 +366,18 @@ def test_upload_download_roundtrip_bytes_exact(provider: colab.ColabProvider, tm
     assert destination.read_bytes() == data
 
 
+def test_download_creates_missing_parent_dirs(provider: colab.ColabProvider, tmp_path: Path) -> None:
+    source = tmp_path / "source.bin"
+    destination = tmp_path / "nested" / "dir" / "out.bin"
+    source.write_bytes(b"nested payload")
+
+    with provider.runtime("T4") as runtime:
+        runtime.upload(source, "/content/out.bin")
+        runtime.download("/content/out.bin", destination)
+
+    assert destination.read_bytes() == b"nested payload"
+
+
 def test_upload_over_100mb_rejected(
     provider: colab.ColabProvider, fake: FakeColab, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

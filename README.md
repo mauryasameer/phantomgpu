@@ -12,13 +12,11 @@ Run Python scripts, modules, and training jobs on Google Colab GPUs directly fro
 
 ## Install
 
-Once released on PyPI:
-
 ```bash
 pip install phantomgpu
 ```
 
-For now, install directly from GitHub:
+Or install the latest development version from GitHub:
 
 ```bash
 pip install git+https://github.com/mauryasameer/phantomgpu
@@ -171,8 +169,8 @@ Measured against a real Google Colab account:
 
 If you want to serve a Hugging Face LLM from a Colab GPU without creating a Google Cloud OAuth client, the original notebook and local chat UI are still included:
 
-- [notebooks/colab_serve_hf.ipynb](notebooks/colab_serve_hf.ipynb): runs vLLM behind a `cloudflared` tunnel with a GPU memory fit check and API key authentication.
-- [examples/chat_app/](examples/chat_app/): local streaming chat UI ([chat_app.py](examples/chat_app/chat_app.py), [smoke_endpoint.py](examples/chat_app/smoke_endpoint.py), [.env.example](examples/chat_app/.env.example)) supporting Colab and local Ollama backends, plus an estimated compute-unit bar.
+- [notebooks/colab_serve_hf.ipynb](https://github.com/mauryasameer/phantomgpu/blob/main/notebooks/colab_serve_hf.ipynb): runs vLLM behind a `cloudflared` tunnel with a GPU memory fit check and API key authentication.
+- [examples/chat_app/](https://github.com/mauryasameer/phantomgpu/tree/main/examples/chat_app/): local streaming chat UI ([chat_app.py](https://github.com/mauryasameer/phantomgpu/blob/main/examples/chat_app/chat_app.py), [smoke_endpoint.py](https://github.com/mauryasameer/phantomgpu/blob/main/examples/chat_app/smoke_endpoint.py), [.env.example](https://github.com/mauryasameer/phantomgpu/blob/main/examples/chat_app/.env.example)) supporting Colab and local Ollama backends, plus an estimated compute-unit bar.
 
 Note: this fallback exposes the notebook's model server through a `cloudflared` quick tunnel. Colab's FAQ lists "connecting to remote proxies" among restricted activities, so treat the tunnel as a grey area: keep it for short, personal sessions and stop the runtime when you are done. The upcoming `phantomgpu serve` (v0.3) is designed to reach the model through Colab's own runtime proxy instead, without a tunnel.
 
