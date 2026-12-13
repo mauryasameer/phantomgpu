@@ -80,6 +80,7 @@ class ComputeMeter:
         try:
             balance = float(env["COLAB_UNITS_BALANCE"])
             rate = float(env["COLAB_UNITS_PER_HOUR"])
+            full = float(env.get("COLAB_UNITS_MONTHLY") or balance)
         except (KeyError, ValueError):
             return {"configured": False}
         online = False
@@ -98,7 +99,6 @@ class ComputeMeter:
                 self.burned += rate * (now - self.last) / 3600
             self.online, self.last = online, now
             remaining = max(balance - self.burned, 0.0)
-        full = float(env.get("COLAB_UNITS_MONTHLY") or balance)
         return {
             "configured": True,
             "remaining": round(remaining, 2),
@@ -118,6 +118,19 @@ meter = ComputeMeter()
 
 
 class Handler(BaseHTTPRequestHandler):
+    def _local_hosts(self) -> tuple[str, str]:
+        port = self.server.server_address[1]
+        return f"127.0.0.1:{port}", f"localhost:{port}"
+
+    def parse_request(self) -> bool:
+        if not super().parse_request():
+            return False
+        hosts = self.headers.get_all("Host", [])
+        if len(hosts) != 1 or hosts[0] not in self._local_hosts():
+            self.send_error(403)
+            return False
+        return True
+
     def _json(self, obj: dict, code: int = 200) -> None:
         data = json.dumps(obj).encode()
         self.send_response(code)
@@ -141,8 +154,8 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     with upstream(url, key, "/models", timeout=8) as resp:
                         entry["models"] = [m["id"] for m in json.load(resp)["data"]]
-                except (urllib.error.URLError, TimeoutError) as exc:
-                    log.warning("%s unreachable: %s", name, exc)
+                except (urllib.error.URLError, TimeoutError, ValueError, KeyError, TypeError) as exc:
+                    log.warning("%s models request failed: %s", name, exc)
                     entry["error"] = str(exc)
                 result.append(entry)
             self._json({"backends": result})
@@ -154,6 +167,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         if self.path != "/api/chat":
             self.send_error(404)
+            return
+        if not self.headers.get("Content-Type", "").startswith("application/json"):
+            self.send_error(415)
+            return
+        local_origins = {f"http://{host}" for host in self._local_hosts()}
+        if any(origin not in local_origins for origin in self.headers.get_all("Origin", [])):
+            self.send_error(403)
             return
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         target = backends().get(body.pop("backend", ""))
