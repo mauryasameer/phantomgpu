@@ -1,3 +1,5 @@
+![phantomgpu: borrow a cloud GPU from your laptop](docs/assets/hero.png)
+
 # phantomgpu
 
 Run Hugging Face models on a Colab GPU (paid for by Google AI Pro compute units) and call them from apps on this laptop through an OpenAI-compatible API.
