@@ -6,7 +6,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 
 import pytest
-
 from chat_app import ComputeMeter, Handler
 
 CHAT_REQUEST = json.dumps({
