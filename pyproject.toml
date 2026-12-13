@@ -1,7 +1,48 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
 [project]
-name = "colab-gpu-bridge"
+name = "phantomgpu"
 dynamic = ["version"]
+description = "Borrow a Google Colab GPU from your laptop: run jobs on Colab GPUs through the Colab API, with guaranteed cleanup."
+readme = "README.md"
 requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Sameer Maurya" }]
+keywords = ["gpu", "colab", "cloud-gpu", "machine-learning", "remote-execution"]
+classifiers = [
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+    "google-auth>=2.30",
+    "google-auth-oauthlib>=1.2",
+    "oauthlib>=3.2",
+    "requests>=2.31",
+    "websocket-client>=1.7",
+]
+
+[project.urls]
+Homepage = "https://github.com/mauryasameer/phantomgpu"
+Repository = "https://github.com/mauryasameer/phantomgpu"
+Issues = "https://github.com/mauryasameer/phantomgpu/issues"
+Changelog = "https://github.com/mauryasameer/phantomgpu/blob/main/CHANGELOG.md"
+
+[project.scripts]
+phantomgpu = "phantomgpu.cli:main"
+
+[tool.setuptools.dynamic]
+version = { file = "VERSION" }
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["phantomgpu*"]
 
 [tool.ruff]
 line-length = 120
@@ -9,6 +50,10 @@ target-version = "py310"
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B"]
+
+[tool.ruff.lint.per-file-ignores]
+# Colab form fields (# @param ...) must stay on one line.
+"*.ipynb" = ["E501"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

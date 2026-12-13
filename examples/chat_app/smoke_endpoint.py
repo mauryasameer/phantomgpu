@@ -1,6 +1,6 @@
 """Smoke-test the Colab-hosted model from this laptop.
 
-Usage:  set -a; source .env; set +a; python client_test.py "your prompt"
+Usage:  set -a; source examples/chat_app/.env; set +a; python examples/chat_app/smoke_endpoint.py "your prompt"
 """
 
 import json

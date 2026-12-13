@@ -3,21 +3,21 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 .ruff_cache/
+dist/
+build/
+*.egg-info/
 
 # Environments and secrets
 .env
+.env.*
+!.env.example
+client_secret*.json
+token.json
 .venv/
 venv/
 
-# Local AI-tool config (never committed)
-.claude/
-CLAUDE.md
-AGENTS.md
-GEMINI.md
-.mcp.json
-.codex/
-.gemini/
-.cursorrules
+# Outputs
+phantomgpu-out/
 
 # OS
 .DS_Store
