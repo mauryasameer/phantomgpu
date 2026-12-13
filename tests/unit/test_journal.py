@@ -103,16 +103,25 @@ def test_unknown_name_entry_is_orphan_when_pid_dead(tmp_path: Path, dead_pid: in
     assert journal.orphans(set()) == [unknown]
 
 
-def test_prune_drops_deleted_runtimes(tmp_path: Path, dead_pid: int) -> None:
+def test_prune_keeps_live_pid_missing_from_runtime_list(tmp_path: Path) -> None:
+    journal = Journal(tmp_path / "runtimes.json")
+    creating = JournalEntry("creating", "T4", 1.0, os.getpid(), name="runtimes/creating")
+    journal.add(creating)
+
+    assert journal.prune(set()) == 0
+    assert journal.entries() == [creating]
+
+
+def test_prune_drops_dead_pid_missing_from_runtime_list(tmp_path: Path, dead_pid: int) -> None:
     journal = Journal(tmp_path / "runtimes.json")
     unknown = JournalEntry("unknown", "T4", 1.0, dead_pid)
-    live = JournalEntry("live", "L4", 2.0, os.getpid(), name="runtimes/live")
+    listed = JournalEntry("listed", "L4", 2.0, dead_pid, name="runtimes/listed")
     journal.add(unknown)
-    journal.add(live)
+    journal.add(listed)
     journal.add(JournalEntry("deleted", "T4", 3.0, dead_pid, name="runtimes/deleted"))
 
-    assert journal.prune({"runtimes/live"}) == 1
-    assert journal.entries() == [unknown, live]
+    assert journal.prune({"runtimes/listed"}) == 1
+    assert journal.entries() == [unknown, listed]
 
 
 def test_detached_entries_never_orphans(tmp_path: Path, dead_pid: int) -> None:

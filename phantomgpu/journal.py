@@ -53,10 +53,24 @@ class Journal:
 
     def prune(self, live_names: set[str]) -> int:
         with self._edit() as entries:
-            deleted = [key for key, entry in entries.items() if entry.name is not None and entry.name not in live_names]
+            deleted = [
+                key
+                for key, entry in entries.items()
+                if entry.name is not None and entry.name not in live_names and _pid_is_dead(entry.pid)
+            ]
             for request_id in deleted:
                 del entries[request_id]
             return len(deleted)
+
+    def remove_orphan(self, request_id: str, name: str) -> None:
+        with self._edit() as entries:
+            matching = [
+                key
+                for key, entry in entries.items()
+                if (key == request_id or entry.name == name) and _pid_is_dead(entry.pid)
+            ]
+            for key in matching:
+                del entries[key]
 
     def remove_name(self, name: str) -> None:
         with self._edit() as entries:
