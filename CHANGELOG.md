@@ -4,6 +4,9 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ## [Unreleased]
 
+### Fixed
+- Colab's active-runtime limit now explains how to list and stop the existing runtime. Other failed create operations show Colab's error message with credentials redacted.
+
 ## [0.2.0] - 2026-12-13
 
 ### Added

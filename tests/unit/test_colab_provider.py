@@ -14,7 +14,7 @@ import phantomgpu
 from phantomgpu import ColabDevice, ExecutionEvent, ExecutionTimeout, GPUUnavailable, PhantomGPUError, RemoteError
 from phantomgpu.journal import Journal
 from phantomgpu.providers import colab
-from tests.fakes.colab import FakeColab
+from tests.fakes.colab import ACTIVE_RUNTIME_ERROR, FakeColab
 
 
 @pytest.fixture
@@ -87,6 +87,67 @@ def test_create_429_raises_gpu_unavailable_and_clears_journal(
         provider.runtime("T4")
     assert fake.calls.count(("POST", "/v1beta/runtimes")) == 1
     assert journal.entries() == []
+
+
+@pytest.mark.parametrize("source", ["operation", "create-http", "wait-http"])
+def test_active_runtime_limit_raises_gpu_unavailable_and_clears_pending_entry(
+    provider: colab.ColabProvider, fake: FakeColab, journal: Journal, source: str
+) -> None:
+    fake.runtimes["runtimes/active"] = {"name": "runtimes/active"}
+    if source == "create-http":
+        fake.create_failures = [(503, {**ACTIVE_RUNTIME_ERROR, "status": "RESOURCE_EXHAUSTED"})]
+    else:
+        fake.operation_error = ACTIVE_RUNTIME_ERROR
+        if source == "wait-http":
+            fake.operation_http_status = 503
+
+    with pytest.raises(GPUUnavailable) as caught:
+        provider.runtime("T4")
+
+    assert str(caught.value) == (
+        "Colab allows only one active runtime on this plan, and one is already running. "
+        "See `phantomgpu ps`; stop it with `phantomgpu rm NAME`."
+    )
+    assert journal.entries() == []
+    assert fake.calls.count(("POST", "/v1beta/runtimes")) == 1
+    assert fake.calls.count(("GET", "/v1/operations/1:wait")) == (0 if source == "create-http" else 1)
+    assert not any(method == "DELETE" for method, _ in fake.calls)
+    assert provider.list_runtimes() == ["runtimes/active"]
+
+
+def test_generic_operation_error_includes_colab_message(
+    provider: colab.ColabProvider, fake: FakeColab, journal: Journal
+) -> None:
+    fake.operation_error = {"code": 9, "message": "CreateAssignment: GPU initialization failed"}
+
+    with pytest.raises(PhantomGPUError, match="CreateAssignment: GPU initialization failed") as caught:
+        provider.runtime("T4")
+
+    assert type(caught.value) is PhantomGPUError
+    assert journal.entries() == []
+
+
+def test_operation_error_redacts_credentials(provider: colab.ColabProvider, fake: FakeColab) -> None:
+    sent_token = "fake-sent-oauth-value"
+    proxy_token = "fake-proxy-value"
+    refresh_token = "fake-refresh-value"
+    client_secret = "fake-client-secret-value"
+    provider._session.headers["Authorization"] = f"Bearer {sent_token}"
+    fake.operation_error = {
+        "code": 9,
+        "message": (
+            f"CreateAssignment: rejected {sent_token}, X-Colab-Runtime-Proxy-Token: {proxy_token}, "
+            f"refresh_token={refresh_token}, 'client_secret': '{client_secret}'"
+        ),
+    }
+
+    with pytest.raises(PhantomGPUError, match="CreateAssignment: rejected") as caught:
+        provider.runtime("T4")
+
+    message = str(caught.value)
+    assert "[redacted]" in message
+    credentials_leaked = any(value in message for value in (sent_token, proxy_token, refresh_token, client_secret))
+    assert not credentials_leaked
 
 
 @pytest.mark.parametrize("interrupt_at", ["create", "wait"])
