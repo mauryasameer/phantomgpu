@@ -19,7 +19,7 @@
 - [x] v0.3: `phantomgpu serve` (local OpenAI-compatible LLM relay over the Jupyter kernel channel)
 
 ## Backlog
-- [ ] v0.3.0 release
+- [x] v0.3.0 release
 - [ ] `meerax` hook (`OpenAIProvider` with `base_url`)
 - [ ] Runtime self-delete (owner decision pending)
 - [ ] v0.4: detached jobs (`--detach`, `attach`, `fetch`)
