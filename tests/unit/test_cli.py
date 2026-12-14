@@ -18,7 +18,7 @@ import phantomgpu
 from phantomgpu import auth, jobs
 from phantomgpu.cli import main
 from phantomgpu.journal import Journal, JournalEntry
-from tests.fakes.colab import FakeColab
+from tests.fakes.colab import ACTIVE_RUNTIME_ERROR, FakeColab
 
 
 @pytest.fixture(autouse=True)
@@ -109,6 +109,14 @@ def test_run_gpu_unavailable_exit_4(fake: FakeColab, capsys: pytest.CaptureFixtu
     error = capsys.readouterr().err
     assert "H100" in error and "T4, L4, A100, G4" in error
     assert ("POST", "/v1beta/runtimes") not in fake.calls
+    assert Journal().entries() == []
+
+
+def test_run_with_active_runtime_exit_4(fake: FakeColab, capsys: pytest.CaptureFixture[str]) -> None:
+    fake.operation_error = ACTIVE_RUNTIME_ERROR
+
+    assert main(["run", "--gpu", "T4", "train.py"]) == 4
+    assert "See `phantomgpu ps`; stop it with `phantomgpu rm NAME`." in capsys.readouterr().err
     assert Journal().entries() == []
 
 
