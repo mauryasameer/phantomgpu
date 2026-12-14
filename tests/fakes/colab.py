@@ -2,6 +2,7 @@ import ast
 import base64
 import hashlib
 import json
+import signal
 import struct
 import subprocess
 import sys
@@ -42,10 +43,15 @@ class FakeColab:
         token_lifetime: float = 3600,
         eligible: tuple[str, ...] = ("T4", "L4", "A100", "G4"),
         exec_real: bool = False,
+        persistent_kernel: bool = False,
+        split_stdout: bool = False,
     ) -> None:
         self.token_lifetime = token_lifetime
         self.eligible = eligible
         self.exec_real = exec_real
+        self.persistent_kernel = persistent_kernel
+        self.split_stdout = split_stdout
+        self.kernel: subprocess.Popen[str] | None = None
         self.create_failures: list[tuple[int, str | dict[str, Any]]] = []
         self.operation_error: dict[str, Any] | None = None
         self.operation_http_status = 200
@@ -81,11 +87,19 @@ class FakeColab:
             raise
 
     def stop(self) -> None:
+        self.stop_kernel()
         for server, thread in self._servers:
             server.shutdown()
             thread.join(timeout=1)
             server.server_close()
         self._servers.clear()
+
+    def stop_kernel(self) -> None:
+        if self.kernel is not None:
+            with self.kernel as process:
+                if process.poll() is None:
+                    process.kill()
+            self.kernel = None
 
     def _serve(self, handler: type[BaseHTTPRequestHandler]) -> str:
         server = _Server(handler, self)
@@ -240,6 +254,8 @@ class _APIHandler(_Handler):
             return
         name = request.path.removeprefix("/v1beta/")
         runtime = self.server.fake.runtimes.pop(name, None)
+        if runtime is not None:
+            self.server.fake.stop_kernel()
         self._reply(200 if runtime is not None else 404, {})
 
 
@@ -295,9 +311,17 @@ class _JupyterHandler(_Handler):
         request = self._request()
         if not self._authorized():
             return
+        fake = self.server.fake
         if request.path == "/api/kernels":
+            if fake.persistent_kernel and fake.kernel is None:
+                fake.kernel = subprocess.Popen(
+                    [sys.executable, str(Path(__file__).with_name("kernel.py"))],
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                )
             self._reply(201, {"id": "fake-kernel", "name": "python3"})
         elif request.path == "/api/kernels/fake-kernel/interrupt":
+            if fake.kernel is not None and fake.kernel.poll() is None:
+                fake.kernel.send_signal(signal.SIGINT)
             self._reply(204)
         else:
             self._reply(404)
@@ -348,7 +372,7 @@ class _JupyterHandler(_Handler):
             for message in fake.buffered.pop(session, []):
                 self._send_frame(1, json.dumps(message).encode())
             self._kernel_loop(session)
-        except TimeoutError:
+        except (ConnectionError, TimeoutError):
             return
 
     def _kernel_loop(self, session: str) -> None:
@@ -371,8 +395,17 @@ class _JupyterHandler(_Handler):
                 messages = [_message(request, "kernel_info_reply", {"status": "ok"}, "shell")]
             elif kind == "execute_request":
                 if fake.exec_real:
-                    for message in _execute_real(request):
-                        self._send_frame(1, json.dumps(message).encode())
+                    events = _execute_persistent(request, fake.kernel) if fake.kernel else _execute_real(request)
+                    for message in events:
+                        content = message["content"]
+                        if fake.split_stdout and content.get("name") == "stdout":
+                            line = content["text"]
+                            for fragment in (line[:1], line[1:8], line[8:]):
+                                if fragment:
+                                    content["text"] = fragment
+                                    self._send_frame(1, json.dumps(message).encode())
+                        else:
+                            self._send_frame(1, json.dumps(message).encode())
                     continue
                 messages = _execute(request, fake.idle_first)
                 if fake.drop_websocket:
@@ -413,6 +446,18 @@ def _message(request: dict[str, Any], kind: str, content: dict[str, Any], channe
     return {"header": {"msg_type": kind}, "parent_header": request["header"], "content": content, "channel": channel}
 
 
+def _execute_persistent(request: dict[str, Any], process: subprocess.Popen[str]) -> Iterator[dict[str, Any]]:
+    assert process.stdin is not None and process.stdout is not None
+    process.stdin.write(json.dumps(request["content"]["code"]) + "\n")
+    process.stdin.flush()
+    for line in process.stdout:
+        event = json.loads(line)
+        if "status" in event:
+            yield from _execution_result(request, event["status"])
+            return
+        yield _message(request, "stream", event)
+
+
 def _execute_real(request: dict[str, Any]) -> Iterator[dict[str, Any]]:
     output: SimpleQueue[tuple[str, str] | None] = SimpleQueue()
 
@@ -445,6 +490,10 @@ def _execute_real(request: dict[str, Any]) -> Iterator[dict[str, Any]]:
             if process.poll() is None:
                 process.kill()
 
+    yield from _execution_result(request, code)
+
+
+def _execution_result(request: dict[str, Any], code: int) -> Iterator[dict[str, Any]]:
     reply = {"status": "ok"}
     if code:
         error = {"ename": "SubprocessError", "evalue": f"Fake kernel exited with status {code}", "traceback": []}
