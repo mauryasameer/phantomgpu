@@ -2,7 +2,7 @@
 
 The browser talks only to this server on 127.0.0.1; this server adds the API key
 and forwards to the chosen backend, streaming tokens back. Backends are re-read
-from examples/chat_app/.env on every refresh, so a new Colab tunnel URL needs no restart.
+from examples/chat_app/.env, the environment, and the phantomgpu serve endpoint record.
 
 Run:  python examples/chat_app/chat_app.py   then open http://127.0.0.1:7860
 """
@@ -14,6 +14,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
@@ -22,6 +23,13 @@ HERE = Path(__file__).parent
 PORT = 7860
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("chat_app")
+
+
+@dataclass(frozen=True)
+class Backend:
+    base_url: str
+    api_key: str = field(repr=False)
+    model: str | None = None
 
 
 def read_env() -> dict[str, str]:
@@ -37,15 +45,29 @@ def read_env() -> dict[str, str]:
     return {**env, **os.environ}
 
 
-def backends() -> dict[str, tuple[str, str]]:
-    """Backend name -> (base_url, api_key), for each backend configured in .env."""
+def serve_backend() -> Backend | None:
+    configured = os.environ.get("PHANTOMGPU_HOME")
+    directory = Path(configured).expanduser() if configured else Path.home() / ".config" / "phantomgpu"
+    try:
+        record = json.loads((directory / "endpoints.json").read_text(encoding="utf-8"))
+        base_url, api_key, model = record["base_url"], record["api_key"], record["model"]
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+    if all(isinstance(value, str) and value for value in (base_url, api_key, model)):
+        return Backend(base_url.rstrip("/"), api_key, model)
+    return None
+
+
+def backends() -> dict[str, Backend]:
     env = read_env()
     found = {}
     colab = env.get("COLAB_BASE_URL", "")
     if colab and "xxxx" not in colab:
-        found["Colab GPU"] = (colab.rstrip("/"), env.get("COLAB_API_KEY", ""))
+        found["Colab GPU"] = Backend(colab.rstrip("/"), env.get("COLAB_API_KEY", ""))
+    elif not colab and (served := serve_backend()) is not None:
+        found["Colab GPU (phantomgpu serve)"] = served
     if env.get("LOCAL_BASE_URL"):
-        found["Local"] = (env["LOCAL_BASE_URL"].rstrip("/"), env.get("LOCAL_API_KEY", ""))
+        found["Local"] = Backend(env["LOCAL_BASE_URL"].rstrip("/"), env.get("LOCAL_API_KEY", ""))
     return found
 
 
@@ -87,7 +109,7 @@ class ComputeMeter:
         colab = backends().get("Colab GPU")
         if colab:
             try:
-                with upstream(*colab, "/models", timeout=8):
+                with upstream(colab.base_url, colab.api_key, "/models", timeout=8):
                     online = True
             except (urllib.error.URLError, TimeoutError):
                 pass
@@ -149,14 +171,17 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(page)
         elif self.path == "/api/models":
             result = []
-            for name, (url, key) in backends().items():
-                entry = {"name": name, "host": urlparse(url).netloc, "models": []}
-                try:
-                    with upstream(url, key, "/models", timeout=8) as resp:
-                        entry["models"] = [m["id"] for m in json.load(resp)["data"]]
-                except (urllib.error.URLError, TimeoutError, ValueError, KeyError, TypeError) as exc:
-                    log.warning("%s models request failed: %s", name, exc)
-                    entry["error"] = str(exc)
+            for name, backend in backends().items():
+                entry = {"name": name, "host": urlparse(backend.base_url).netloc, "models": []}
+                if backend.model is not None:
+                    entry["models"] = [backend.model]
+                else:
+                    try:
+                        with upstream(backend.base_url, backend.api_key, "/models", timeout=8) as resp:
+                            entry["models"] = [m["id"] for m in json.load(resp)["data"]]
+                    except (urllib.error.URLError, TimeoutError, ValueError, KeyError, TypeError) as exc:
+                        log.warning("%s models request failed: %s", name, exc)
+                        entry["error"] = str(exc)
                 result.append(entry)
             self._json({"backends": result})
         elif self.path == "/api/compute":
@@ -182,7 +207,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         body["stream"] = True
         try:
-            resp = upstream(*target, "/chat/completions", json.dumps(body).encode())
+            resp = upstream(target.base_url, target.api_key, "/chat/completions", json.dumps(body).encode())
         except (urllib.error.URLError, TimeoutError) as exc:
             log.warning("chat request failed: %s", exc)
             self._json({"error": str(exc)}, 502)
@@ -201,8 +226,8 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    for name, (url, _) in backends().items():
-        log.info("backend %s: %s", name, url)
+    for name, backend in backends().items():
+        log.info("backend %s: %s", name, backend.base_url)
     threading.Thread(target=meter.run, daemon=True).start()
     log.info("open http://127.0.0.1:%d", PORT)
     ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
