@@ -15,10 +15,11 @@
 - [x] v0.2: CLI (`setup`, `login`, `gpus`, `ps`, `rm`, `run`)
 - [x] v0.2: opt-in live Colab tests and self-stop measurement script
 - [x] v0.2: documentation (`README.md`, `CHANGELOG.md`)
+- [x] v0.2 release (release workflow, `VERSION` bump to `0.2.0`, tag, PyPI publish)
+- [x] v0.3: `phantomgpu serve` (local OpenAI-compatible LLM relay over the Jupyter kernel channel)
 
 ## Backlog
-- [ ] v0.2 release (release workflow, `VERSION` bump to `0.2.0`, tag, PyPI publish)
-- [ ] Run live self-stop, idle-lifetime, and token-refresh measurements (`scripts/measure_self_stop.py`)
-- [ ] v0.3: `phantomgpu serve` (local OpenAI-compatible LLM relay via Colab runtime proxy)
-- [ ] `meerax` hook (`OpenAIProvider(base_url)`, `OllamaProvider` host fix, `meerax.compute.resolve_device`, `meerax[phantom]` extra)
+- [ ] v0.3.0 release
+- [ ] `meerax` hook (`OpenAIProvider` with `base_url`)
+- [ ] Runtime self-delete (owner decision pending)
 - [ ] v0.4: detached jobs (`--detach`, `attach`, `fetch`)

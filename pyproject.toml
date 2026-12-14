@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "phantomgpu"
 dynamic = ["version"]
-description = "Borrow a Google Colab GPU from your laptop: run jobs on Colab GPUs through the Colab API, with guaranteed cleanup."
+description = "Borrow a Google Colab GPU from your laptop: run jobs on Colab GPUs through the Colab API, with automatic cleanup."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
@@ -23,6 +23,7 @@ classifiers = [
 dependencies = [
     "google-auth>=2.30",
     "google-auth-oauthlib>=1.2",
+    "huggingface_hub>=0.24",
     "oauthlib>=3.2",
     "requests>=2.31",
     "websocket-client>=1.7",

@@ -33,6 +33,15 @@ _RETRYABLE = {429, 500, 502, 503, 504}
 _MAX_ATTEMPTS = 5
 _MAX_FILE_SIZE = 100_000_000
 _LOGGER = logging.getLogger(__name__)
+_ACTIVE_RUNTIME_LIMIT_MESSAGE = (
+    "Colab allows only one active runtime on this plan, and one is already running. "
+    "See `phantomgpu ps`; stop it with `phantomgpu rm NAME`."
+)
+_MESSAGE_CREDENTIAL = re.compile(
+    r"""(\bBearer\s+["']?|\b(?:X-Colab-Runtime-Proxy-Token|(?:access[_ -]|refresh[_ -])?token|"""
+    r"""client[_ -]secret)["']?\s*[:=]\s*["']?)[^\s"',;&}\]]+""",
+    re.IGNORECASE,
+)
 
 
 def _remaining(deadline: float) -> float:
@@ -58,17 +67,26 @@ def _capacity_error(error: dict[str, Any]) -> bool:
     return error.get("status") == "RESOURCE_EXHAUSTED" or error.get("code") == 8
 
 
-def _create_capacity_error(response: requests.Response) -> bool:
-    if response.status_code == 429:
-        return True
+def _active_runtime_limit(error: dict[str, Any]) -> bool:
+    details = error.get("details")
+    return isinstance(details, list) and any(
+        isinstance(detail, dict) and detail.get("reason") == "TOO_MANY_ACTIVE_RUNTIMES" for detail in details
+    )
+
+
+def _http_error(response: requests.Response) -> dict[str, Any]:
     if response.status_code < 400:
-        return False
+        return {}
     try:
         data = response.json()
     except requests.exceptions.JSONDecodeError:
-        return False
+        return {}
     error = data.get("error") if isinstance(data, dict) else None
-    return isinstance(error, dict) and _capacity_error(error)
+    return error if isinstance(error, dict) else {}
+
+
+def _create_capacity_error(status: int, error: dict[str, Any]) -> bool:
+    return status == 429 or _capacity_error(error)
 
 
 def _request(
@@ -94,8 +112,14 @@ def _request(
         except requests.RequestException:
             raise PhantomGPUError(f"Colab {method} request failed.") from None
         else:
-            if response.status_code not in _RETRYABLE or (creating and _create_capacity_error(response)):
+            if response.status_code not in _RETRYABLE:
                 return response
+            if creating:
+                error = _http_error(response)
+                if _active_runtime_limit(error) or (
+                    method == "POST" and _create_capacity_error(response.status_code, error)
+                ):
+                    return response
 
     if response is not None:
         return response
@@ -146,6 +170,21 @@ class ColabProvider(ComputeProvider):
         self._delete(name)
         self._journal.remove_name(name)
 
+    def _operation_error_message(self, message: str, response: requests.Response) -> str:
+        credentials = getattr(self._session, "credentials", None)
+        authorization = response.request.headers.get("Authorization", "")
+        message = _MESSAGE_CREDENTIAL.sub(r"\1[redacted]", message)
+        for secret in (
+            authorization.partition(" ")[2].strip(),
+            response.request.headers.get(_TOKEN_HEADER),
+            getattr(credentials, "token", None),
+            getattr(credentials, "refresh_token", None),
+            getattr(credentials, "client_secret", None),
+        ):
+            if secret:
+                message = message.replace(secret, "[redacted]")
+        return message
+
     def runtime(
         self,
         device: str | ColabDevice,
@@ -178,21 +217,37 @@ class ColabProvider(ComputeProvider):
                 creating=True,
                 deadline=deadline,
             )
-            if _create_capacity_error(response):
-                rejected = True
-                raise GPUUnavailable(f"No capacity for {accelerator}; available: {available}")
-            rejected = 400 <= response.status_code < 500
-            _check_response(response)
-            result = response.json()
-            operation = result["name"]
-            self._journal.update(request_id, operation=operation)
-            while not result.get("done"):
-                result = self._get(f"/v1/{operation}:wait", params={"timeout": "60s"}, deadline=deadline, timeout=65)
+            while True:
+                error = _http_error(response)
+                if _active_runtime_limit(error):
+                    rejected = True
+                    raise GPUUnavailable(_ACTIVE_RUNTIME_LIMIT_MESSAGE)
+                if operation is None:
+                    if _create_capacity_error(response.status_code, error):
+                        rejected = True
+                        raise GPUUnavailable(f"No capacity for {accelerator}; available: {available}")
+                    rejected = 400 <= response.status_code < 500
+                _check_response(response)
+                result = response.json()
+                if operation is None:
+                    operation = result["name"]
+                    self._journal.update(request_id, operation=operation)
+                if result.get("done"):
+                    break
+                response = self._request(
+                    "GET", f"/v1/{operation}:wait", params={"timeout": "60s"}, deadline=deadline, timeout=65,
+                    creating=True,
+                )
             if error := result.get("error"):
-                name = result.get("metadata", {}).get("runtime")
+                if _active_runtime_limit(error):
+                    rejected = True
+                    raise GPUUnavailable(_ACTIVE_RUNTIME_LIMIT_MESSAGE)
+                name = (result.get("metadata") or {}).get("runtime")
                 rejected = name is None
                 if _capacity_error(error):
                     raise GPUUnavailable(f"No capacity for {accelerator}; available: {available}")
+                if message := error.get("message"):
+                    raise PhantomGPUError(self._operation_error_message(message, response))
                 raise PhantomGPUError(f"Colab could not create a {accelerator} runtime.")
 
             runtime = result["response"]
