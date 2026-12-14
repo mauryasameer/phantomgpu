@@ -20,6 +20,11 @@ from uuid import uuid4
 _PROXY_TOKEN = "X-Colab-Runtime-Proxy-Token"
 _CLIENT_AGENT = "X-Colab-Client-Agent"
 _ERROR = {"ename": "ValueError", "evalue": "fake error", "traceback": ["fake traceback"]}
+ACTIVE_RUNTIME_ERROR = {
+    "code": 9,
+    "message": "CreateAssignment: attempted assignment that exceeded maximum concurrent assignments",
+    "details": [{"reason": "TOO_MANY_ACTIVE_RUNTIMES"}],
+}
 
 
 @dataclass
@@ -41,7 +46,9 @@ class FakeColab:
         self.token_lifetime = token_lifetime
         self.eligible = eligible
         self.exec_real = exec_real
-        self.create_failures: list[tuple[int, str]] = []
+        self.create_failures: list[tuple[int, str | dict[str, Any]]] = []
+        self.operation_error: dict[str, Any] | None = None
+        self.operation_http_status = 200
         self.retry_after: str | None = None
         self.pending_waits = 0
         self.on_create: Callable[[], None] | None = None
@@ -55,7 +62,7 @@ class FakeColab:
         self.kernel_messages: list[str] = []
         self.runtimes: dict[str, dict[str, Any]] = {}
         self._expires: dict[str, float] = {}
-        self.operations: dict[str, str] = {}
+        self.operations: dict[str, str | None] = {}
         self.request_operations: dict[str, str] = {}
         self.contents: dict[str, dict[str, Any]] = {}
         self.buffered: dict[str, list[dict[str, Any]]] = {}
@@ -170,10 +177,15 @@ class _APIHandler(_Handler):
         elif request.path.startswith("/v1/operations/"):
             operation = request.path.removeprefix("/v1/").removesuffix(":wait")
             name = fake.operations[operation]
-            data = {"name": operation, "metadata": {"runtime": name}, "done": False}
+            data = self._operation(operation)
             if request.path.endswith(":wait"):
                 if fake.pending_waits:
                     fake.pending_waits -= 1
+                elif name is None:
+                    if fake.operation_http_status != 200:
+                        self._reply(fake.operation_http_status, {"error": fake.operation_error})
+                        return
+                    data.update(done=True, error=fake.operation_error)
                 else:
                     data.update(done=True, response=fake.runtimes[name])
             self._reply(200, data)
@@ -197,19 +209,29 @@ class _APIHandler(_Handler):
         if fake.on_create is not None:
             fake.on_create()
         if fake.create_failures:
-            status, reason = fake.create_failures.pop(0)
-            self._reply(status, {"error": {"status": reason}}, retry_after=fake.retry_after)
+            status, error = fake.create_failures.pop(0)
+            error = {"status": error} if isinstance(error, str) else error
+            self._reply(status, {"error": error}, retry_after=fake.retry_after)
             return
         request_id = request.query["requestId"][0]
         operation = fake.request_operations.get(request_id)
         if operation is None:
             number = len(fake.operations) + 1
-            operation, name = f"operations/{number}", f"runtimes/{number}"
+            operation = f"operations/{number}"
+            name = f"runtimes/{number}" if fake.operation_error is None else None
             fake.request_operations[request_id] = operation
             fake.operations[operation] = name
-            fake.runtimes[name] = {"name": name, "runtimeSpec": request.body["runtimeSpec"]}
-            fake.issue_token(name)
-        self._reply(200, {"name": operation, "metadata": {"runtime": fake.operations[operation]}, "done": False})
+            if name is not None:
+                fake.runtimes[name] = {"name": name, "runtimeSpec": request.body["runtimeSpec"]}
+                fake.issue_token(name)
+        self._reply(200, self._operation(operation))
+
+    def _operation(self, operation: str) -> dict[str, Any]:
+        name = self.server.fake.operations[operation]
+        data: dict[str, Any] = {"name": operation, "done": False}
+        if name is not None:
+            data["metadata"] = {"runtime": name}
+        return data
 
     def do_DELETE(self) -> None:
         request = self._request()
