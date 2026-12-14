@@ -2,7 +2,7 @@
 
 # phantomgpu
 
-Run Python scripts, modules, and training jobs on Google Colab GPUs directly from your laptop terminal or Python code, using your existing Colab compute units without opening a browser notebook. `phantomgpu` provisions a GPU runtime through Google's Colab API, packs and uploads your project, streams stdout/stderr live, fetches the output paths you ask for, and deletes the runtime on exit.
+Run Python scripts, modules, and training jobs on Google Colab GPUs directly from your laptop terminal or Python code, using your existing Colab compute units without opening a browser notebook. `phantomgpu` provisions a GPU runtime through Google's Colab API, packs and uploads your project, streams stdout/stderr live, fetches the output paths you ask for, and attempts to delete the runtime on exit.
 
 ## Requirements
 
@@ -16,10 +16,10 @@ Run Python scripts, modules, and training jobs on Google Colab GPUs directly fro
 pip install phantomgpu
 ```
 
-Or install the latest development version from GitHub:
+Or install from the `dev` branch on GitHub:
 
 ```bash
-pip install git+https://github.com/mauryasameer/phantomgpu
+pip install git+https://github.com/mauryasameer/phantomgpu@dev
 ```
 
 ## One-time setup
@@ -46,7 +46,9 @@ Because `phantomgpu` is not a Google-verified OAuth app yet, sign-in uses a Goog
    phantomgpu login
    ```
 
-   This runs the local OAuth flow for the `https://www.googleapis.com/auth/colaboratory` scope and stores the refreshable token at `~/.config/phantomgpu/token.json` (`0600`). You can also pass `--client-secret FILE` directly to `phantomgpu login`, or override paths with `PHANTOMGPU_HOME` and `PHANTOMGPU_CLIENT_SECRET`.
+   This runs the local OAuth flow for the `https://www.googleapis.com/auth/colaboratory` scope and stores the refreshable token at `~/.config/phantomgpu/token.json` (`0600`). When you omit `--client-secret`, `login` reads the file specified by `PHANTOMGPU_CLIENT_SECRET` if set, or the installed `client_secret.json` by default.
+
+   Set `PHANTOMGPU_HOME` to change the directory where `phantomgpu` stores `client_secret.json`, `token.json`, and `runtimes.json`. The default is `~/.config/phantomgpu`.
 
 ## Usage
 
@@ -66,7 +68,7 @@ Put `phantomgpu` options **before** `ENTRY`, and pass arguments for your script 
 # Run a script
 phantomgpu run --gpu t4 train.py -- --epochs 5 --batch-size 64
 
-# Run a Python module with custom requirements, excludes, and artifact fetching
+# Run a module with custom requirements from the separate malaria project's checkout
 phantomgpu run --gpu t4 -m \
   --requirements requirements-colab.txt \
   --exclude 'data/**' \
@@ -85,7 +87,7 @@ phantomgpu run --gpu t4 -m \
 | `--no-requirements` | off | Skip installing `<dir>/requirements.txt` even if it exists. |
 | `--fetch PATH` | none | Repeatable. Download a file or directory from the job working directory into `./phantomgpu-out/`. |
 | `--exclude GLOB` | none | Repeatable. Extra glob patterns to exclude from upload (added to the default excludes). |
-| `--max-hours FLOAT` | `6.0` | Hard wall-clock limit enforced on the runtime by the watchdog. |
+| `--max-hours FLOAT` | `6.0` | Watchdog time limit starts after project upload and extraction, before requirements installation. |
 | `--shape SHAPE` | `SHAPE_STANDARD` | Colab runtime shape (e.g. `SHAPE_STANDARD`, `SHAPE_HIGHMEM`). |
 
 ### Serve an LLM
@@ -93,6 +95,16 @@ phantomgpu run --gpu t4 -m \
 ```bash
 phantomgpu serve Qwen/Qwen2.5-0.5B-Instruct --gpu t4
 ```
+
+| Argument | Default | Description |
+|---|---|---|
+| `MODEL_ID` | *(required)* | Hugging Face model ID. |
+| `--gpu GPU` | *(required)* | Accelerator name, case-insensitive. |
+| `--port PORT` | `8765` | Local relay port. Use `0` to select a free port. |
+| `--max-model-len N` | Fit estimate | Maximum context length in tokens. |
+| `--max-hours FLOAT` | `6.0` | Time limit starts after vLLM is ready. |
+
+The automatic fit lookup reads `HF_TOKEN` from your local environment if set.
 
 Once vLLM is ready, `serve` prints the local OpenAI-compatible base URL and shows the session key once as an `export PHANTOMGPU_API_KEY=...` command. Run that export in the shell that will run your client. The key is also stored in `~/.config/phantomgpu/endpoints.json` (mode `0600`), or under `PHANTOMGPU_HOME` if set. Shutdown removes the endpoint record.
 
@@ -114,9 +126,9 @@ response = client.chat.completions.create(
 print(response.choices[0].message.content)
 ```
 
-The local chat app discovers the URL, model, and key from the endpoint record when `COLAB_BASE_URL` is unset. Run `python examples/chat_app/chat_app.py`, open `http://127.0.0.1:7860`, and choose **Colab GPU (phantomgpu serve)**.
+From a [repository checkout](https://github.com/mauryasameer/phantomgpu), run `python examples/chat_app/chat_app.py` and open `http://127.0.0.1:7860`. Leave `COLAB_BASE_URL` unset or empty in your environment and in `examples/chat_app/.env`. Clear the example placeholder if you copied `.env.example`. The app discovers the URL, model, and key from the endpoint record. If you set `PHANTOMGPU_HOME`, use the same value for `serve` and the chat app. Once `serve` is ready, click ↻ to refresh the model picker and choose **Colab GPU (phantomgpu serve)**.
 
-The relay forwards requests to vLLM over the Jupyter kernel channel. Both servers listen on loopback, with no tunnel or public endpoint. The relay handles one request at a time by design. A request that waits longer than 300 seconds gets HTTP 503 with the message `relay busy`. Press Ctrl-C in the `serve` terminal to stop the relay and delete the Colab GPU runtime.
+The relay forwards requests to vLLM over the Jupyter kernel channel. Both servers listen on loopback, with no tunnel or public endpoint. The relay handles one request at a time by design. A request that waits longer than 300 seconds gets HTTP 503 with the message `relay busy`. Press Ctrl-C in the `serve` terminal to stop the relay and attempt to delete the Colab GPU runtime.
 
 ### List and delete runtimes
 
@@ -127,7 +139,8 @@ phantomgpu ps
 # Delete a specific runtime by resource name (prompts if not in the phantomgpu journal)
 phantomgpu rm runtimes/r-example
 
-# Delete any orphaned attached runtimes left by crashed processes
+# Attempt to delete orphaned attached runtimes whose names can be resolved
+# Check phantomgpu ps if a warning reports an unresolved name
 phantomgpu rm --orphans
 ```
 
@@ -136,9 +149,11 @@ phantomgpu rm --orphans
 - `0`: success (for `run`, the job's own exit code is passed through)
 - `2`: invalid CLI usage
 - `3`: not logged in (`run: phantomgpu login`)
-- `4`: requested GPU is not eligible on your plan or has no capacity
-- `5`: other `phantomgpu` or local file error
+- `4`: requested GPU is ineligible on your plan or has no capacity, Colab's active-runtime limit is reached, or the automatic fit check finds no supported context length for the model on that GPU
+- `5`: other caught `PhantomGPUError` failures and `OSError` failures
 - `130`: interrupted (`Ctrl-C` or `SIGTERM`)
+
+The 100 MB transfer size check raises a `ValueError` that the CLI leaves uncaught.
 
 ## Python API
 
@@ -161,23 +176,25 @@ with client.runtime(device) as rt:
     rt.download("/content/job/out/model.pt", "out/model.pt")
 ```
 
-The `with` block always deletes the runtime on normal exit, exceptions, or `KeyboardInterrupt`.
+The `with` block attempts to delete the runtime on normal exit, exceptions, or `KeyboardInterrupt`.
+
+`resolve_device("auto")` uses PyTorch for local GPU detection when installed and falls back to `"cpu"` if PyTorch or a supported GPU is unavailable.
 
 ## Runtime cleanup
 
-- **Owned-runtime journal:** before sending the create request, `phantomgpu` records the runtime in `~/.config/phantomgpu/runtimes.json` (mode `0600`, protected by `fcntl.flock` and atomic writes). Normal exit, exceptions, `Ctrl-C`, and `SIGTERM` all delete the runtime — even if interrupted mid-provisioning before the runtime name is returned.
-- **Auto-cleanup of orphans on every command:** every command except `setup` and `login` reconciles the journal against Colab's active runtimes, prunes gone entries, and automatically deletes any attached runtime whose owning local process is no longer alive.
+- **Owned-runtime journal.** Before sending the create request, `phantomgpu` records it in `~/.config/phantomgpu/runtimes.json` (or under `PHANTOMGPU_HOME`). The journal uses mode `0600`, `fcntl.flock`, and atomic writes. The CLI attempts cleanup on normal exit, exceptions, `Ctrl-C`, and `SIGTERM`, including interruptions during provisioning. If a runtime remains active, list runtimes with `phantomgpu ps` and delete it with `phantomgpu rm NAME`.
+- **Automatic orphan cleanup.** After connecting to Colab, each command except `setup` and `login` reconciles the journal against active runtimes. It prunes named entries for gone runtimes only when the recorded PID is dead. It attempts to delete orphaned attached runtimes whose names it can resolve and warns about unresolved names.
 - **Heartbeat watchdog and `--max-hours`:** during `phantomgpu run`, your laptop uploads a heartbeat every 60 seconds. A detached watchdog on the runtime kills the job and stops user processes if the heartbeat is missing for 10 minutes (for example, if your laptop sleeps or disconnects) or when elapsed time reaches `--max-hours` (default `6.0`).
-- **Secrets are never uploaded:** `phantomgpu run` skips symlinks and excludes these patterns by default (in addition to any `--exclude` globs you pass):
+- **Project packing.** `phantomgpu run` skips symlinks and excludes these patterns from the project archive by default, along with any `--exclude` globs you pass.
   `.git`, `.venv`, `venv`, `__pycache__`, `*.pyc`, `node_modules`, `.env`, `.env.*`, `client_secret*.json`, `token.json`, `*.pem`, `*.key`, `.DS_Store`.
-  Your OAuth client secret and token stay on your laptop (`0600`) and are never sent to the runtime.
+  A file passed with `--requirements FILE` is uploaded separately, regardless of these exclusions.
 
 ## Real results
 
 Measured against a real Google Colab account:
 
 - **Hello-world job on a T4:** start GPU, upload, run, stream output, fetch result, and delete GPU in **19 s** total.
-- **Malaria_detection (ResNet-18, NIH cell images):**
+- **Malaria_detection (ResNet-18, NIH cell images).** Run from the separate malaria project's checkout.
   ```bash
   phantomgpu run --gpu t4 -m --requirements requirements-colab.txt --exclude 'data/**' --fetch outputs malaria_detection.train -- --data-dir data/cell_images --output-dir outputs --epochs 2 --download
   ```
@@ -189,10 +206,10 @@ Measured against a real Google Colab account:
 
 - **Beta API:** `phantomgpu` uses Google's documented Colab API (`colaboratory.googleapis.com/v1beta`), which is in beta and may change.
 - **No real compute-unit balance:** only Colab's private API exposes the exact balance; `phantomgpu` does not call private endpoints.
-- **Attached mode only.** The watchdog stops user processes after 10 minutes without a heartbeat. When the laptop disappeared in a live measurement, Colab reclaimed the idle runtime about 20 minutes later, so up to about 20 minutes of GPU time can still be billed. Detached jobs (`--detach`) are planned for v0.4.
+- **Attached mode only.** The watchdog stops user processes after 10 minutes without a heartbeat. In one live measurement, Colab reclaimed the idle runtime about 20 minutes after the laptop disconnected. Detached jobs (`--detach`) are planned for v0.4.
 - `serve` handles one request at a time.
 - The first `serve` start takes about 5–6 minutes, including vLLM installation on the runtime.
-- **100 MB upload/download cap:** file transfers go through the Jupyter contents API and reject files larger than 100 MB. Exclude local datasets with `--exclude` and pull large datasets or weights inside the runtime (e.g. from Hugging Face Hub or a URL).
+- **100 MB upload/download cap.** File transfers use the Jupyter contents API. Exclude local datasets with `--exclude` and pull large datasets or weights inside the runtime (e.g. from Hugging Face Hub or a URL).
 - **Bring your own OAuth client:** while the app is unverified, sign-in requires your own Google Cloud Desktop OAuth client (or a shared client where you are listed as a test user).
 
 ## No Google Cloud setup fallback
