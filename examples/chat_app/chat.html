@@ -85,8 +85,10 @@ async function loadModels() {
   $("status").innerHTML = "";
   picker.innerHTML = "";
   if (!backends.length) {
-    $("status").textContent = "no backend configured";
-    bubble("err", "No backend in .env. Set COLAB_BASE_URL (from the notebook) and/or LOCAL_BASE_URL, then press ↻.");
+    $("status").textContent = "no backend found";
+    bubble("err", "To discover phantomgpu serve, leave COLAB_BASE_URL unset or empty in your environment and .env, " +
+      "then press ↻ once serve is ready. For a notebook or local backend, set COLAB_BASE_URL or LOCAL_BASE_URL " +
+      "in .env and press ↻.");
     return;
   }
   for (const b of backends) {
