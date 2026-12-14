@@ -4,6 +4,8 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-15
+
 ### Added
 - `phantomgpu serve` runs a local OpenAI-compatible endpoint backed by vLLM on a Colab GPU through the Jupyter kernel channel. The chat app discovers the local relay automatically.
 - `phantomgpu.fit.fit()` estimates model weight size and KV cache cost, then selects the largest supported context size within the model's context limit and the estimated GPU memory budget.
