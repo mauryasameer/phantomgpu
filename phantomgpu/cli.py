@@ -1,4 +1,5 @@
 import argparse
+import logging
 import signal
 import sys
 import webbrowser
@@ -8,7 +9,7 @@ from types import FrameType
 from oauthlib.oauth2 import OAuth2Error
 from requests import RequestException
 
-from phantomgpu import auth, connect, jobs
+from phantomgpu import auth, connect, jobs, serve
 from phantomgpu.core.errors import GPUUnavailable, NotLoggedIn, PhantomGPUError
 from phantomgpu.core.interfaces import ExecutionEvent
 from phantomgpu.journal import Journal, JournalEntry
@@ -47,6 +48,13 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--shape", default="SHAPE_STANDARD")
     run.add_argument("entry", metavar="ENTRY")
     run.add_argument("trailing", nargs=argparse.REMAINDER, help=argparse.SUPPRESS)
+
+    endpoint = commands.add_parser("serve", help="Serve a model on a Colab GPU", allow_abbrev=False)
+    endpoint.add_argument("model_id", metavar="MODEL_ID")
+    endpoint.add_argument("--gpu", required=True, type=str.upper, metavar="GPU")
+    endpoint.add_argument("--port", type=int, default=8765)
+    endpoint.add_argument("--max-model-len", type=int, metavar="N")
+    endpoint.add_argument("--max-hours", type=float, default=jobs.DEFAULT_MAX_HOURS)
     return parser
 
 
@@ -154,6 +162,28 @@ def _run(provider: ColabProvider, options: argparse.Namespace, script_args: list
         )
 
 
+def _serve(provider: ColabProvider, options: argparse.Namespace) -> None:
+    def ready(base_url: str, key: str) -> None:
+        print(f"OpenAI base URL: {base_url}", flush=True)
+        print(f"export PHANTOMGPU_API_KEY={key}", flush=True)
+
+    logger = logging.getLogger(serve.__name__)
+    handler = logging.StreamHandler(sys.stderr)
+    previous_level, previous_propagate = logger.level, logger.propagate
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+    logger.addHandler(handler)
+    try:
+        serve.serve(
+            provider.runtime(options.gpu), options.model_id, port=options.port, max_model_len=options.max_model_len,
+            max_hours=options.max_hours, on_ready=ready,
+        )
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(previous_level)
+        logger.propagate = previous_propagate
+
+
 def _interrupt(signum: int, frame: FrameType | None) -> None:
     raise KeyboardInterrupt
 
@@ -193,6 +223,8 @@ def main(argv: list[str] | None = None) -> int:
                 _rm(provider, journal, options.name, deleted)
             elif options.command == "run":
                 return _run(provider, options, script_args)
+            elif options.command == "serve":
+                _serve(provider, options)
         return 0
     except NotLoggedIn:
         print("run: phantomgpu login", file=sys.stderr)

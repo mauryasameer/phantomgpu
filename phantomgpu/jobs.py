@@ -9,7 +9,8 @@ import tarfile
 import tempfile
 import textwrap
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from fnmatch import fnmatchcase
 from importlib import resources
 from pathlib import Path, PurePosixPath
@@ -75,6 +76,58 @@ def _heartbeat_loop(rt: Runtime, local: Path, remote: PurePosixPath, done: Event
             _publish_heartbeat(rt, local, remote)
         except (OSError, PhantomGPUError):
             _LOGGER.warning("Could not update the runtime heartbeat.")
+
+
+@contextmanager
+def _watchdog(
+    rt: Runtime,
+    remote: PurePosixPath,
+    pidfile: PurePosixPath,
+    stop_file: PurePosixPath,
+    max_hours: float,
+    local_heartbeat: Path,
+    on_event: Callable[[ExecutionEvent], None],
+    *,
+    self_stop: bool = True,
+) -> Iterator[None]:
+    heartbeat = remote / "heartbeat"
+    watchdog = remote / "watchdog.py"
+    with resources.as_file(resources.files("phantomgpu.remote") / "watchdog.py") as script:
+        rt.upload(script, str(watchdog))
+    watchdog_args = [
+        str(watchdog), "--heartbeat", str(heartbeat), "--stale", str(HEARTBEAT_STALE_S),
+        "--max-hours", str(max_hours), "--pidfile", str(pidfile), "--stop-file", str(stop_file),
+    ]
+    if not self_stop:
+        watchdog_args.append("--no-self-stop")
+    start_watchdog = textwrap.dedent(f"""\
+        import subprocess
+        import sys
+
+        subprocess.Popen(
+            ["nohup", sys.executable, *{watchdog_args!r}], start_new_session=True,
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        """)
+
+    _publish_heartbeat(rt, local_heartbeat, heartbeat)
+    for event in rt.run(start_watchdog):
+        on_event(event)
+    done = Event()
+    thread = Thread(target=_heartbeat_loop, args=(rt, local_heartbeat, heartbeat, done), daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        done.set()
+        thread.join()
+
+
+def _stop_watchdog(rt: Runtime, local_heartbeat: Path, stop_file: PurePosixPath) -> None:
+    try:
+        rt.upload(local_heartbeat, str(stop_file))
+    except (OSError, PhantomGPUError):
+        _LOGGER.warning("Could not stop the runtime watchdog.")
 
 
 def _run_command(
@@ -219,7 +272,6 @@ def run_job(
     remote = PurePosixPath(remote_root)
     job_dir = remote / "job"
     pidfile = remote / "job.pid"
-    heartbeat = remote / "heartbeat"
     stop_file = remote / f"watchdog-{uuid4().hex}.stop"
     output = Path("phantomgpu-out")
     destinations = [(PurePosixPath(path), _output_path(output, PurePosixPath(path))) for path in fetch]
@@ -244,56 +296,27 @@ def run_job(
     for event in rt.run(extract):
         on_event(event)
 
-    watchdog = remote / "watchdog.py"
-    with resources.as_file(resources.files("phantomgpu.remote") / "watchdog.py") as script:
-        rt.upload(script, str(watchdog))
-    watchdog_args = [
-        str(watchdog), "--heartbeat", str(heartbeat), "--stale", str(HEARTBEAT_STALE_S),
-        "--max-hours", str(max_hours), "--pidfile", str(pidfile), "--stop-file", str(stop_file),
-    ]
-    if not self_stop:
-        watchdog_args.append("--no-self-stop")
-    start_watchdog = textwrap.dedent(f"""\
-        import subprocess
-        import sys
-
-        subprocess.Popen(
-            ["nohup", sys.executable, *{watchdog_args!r}], start_new_session=True,
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
-        """)
-
     with tempfile.TemporaryDirectory() as tmp:
         scratch = Path(tmp)
         local_heartbeat = scratch / "heartbeat"
-        _publish_heartbeat(rt, local_heartbeat, heartbeat)
-        for event in rt.run(start_watchdog):
-            on_event(event)
-        done = Event()
-        thread = Thread(target=_heartbeat_loop, args=(rt, local_heartbeat, heartbeat, done), daemon=True)
-        thread.start()
         command_finished = False
         timeout = max(3600, max_seconds + 60)
         try:
-            if requirements is not None:
-                remote_requirements = remote / "requirements.txt"
-                rt.upload(requirements, str(remote_requirements))
-                install = ["-m", "pip", "install", "-q", "-r", str(remote_requirements)]
-                code = _run_command(rt, install, job_dir, pidfile, stop_file, timeout, on_event)
-                if code:
-                    command_finished = True
-                    raise PhantomGPUError(f"Requirements installation exited with code {code}.")
-            command = ["-m", entry, *args] if module else [entry, *args]
-            code = _run_command(rt, command, job_dir, pidfile, stop_file, timeout, on_event)
-            command_finished = True
-            for path, destination in destinations:
-                _fetch_output(rt, job_dir / path, destination, scratch / "fetch.tar.gz", remote / "fetch.tar.gz")
-            return code
+            with _watchdog(rt, remote, pidfile, stop_file, max_hours, local_heartbeat, on_event, self_stop=self_stop):
+                if requirements is not None:
+                    remote_requirements = remote / "requirements.txt"
+                    rt.upload(requirements, str(remote_requirements))
+                    install = ["-m", "pip", "install", "-q", "-r", str(remote_requirements)]
+                    code = _run_command(rt, install, job_dir, pidfile, stop_file, timeout, on_event)
+                    if code:
+                        command_finished = True
+                        raise PhantomGPUError(f"Requirements installation exited with code {code}.")
+                command = ["-m", entry, *args] if module else [entry, *args]
+                code = _run_command(rt, command, job_dir, pidfile, stop_file, timeout, on_event)
+                command_finished = True
+                for path, destination in destinations:
+                    _fetch_output(rt, job_dir / path, destination, scratch / "fetch.tar.gz", remote / "fetch.tar.gz")
+                return code
         finally:
-            done.set()
-            thread.join()
             if command_finished:
-                try:
-                    rt.upload(local_heartbeat, str(stop_file))
-                except (OSError, PhantomGPUError):
-                    _LOGGER.warning("Could not stop the runtime watchdog after the job finished.")
+                _stop_watchdog(rt, local_heartbeat, stop_file)
