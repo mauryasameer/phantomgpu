@@ -2,7 +2,7 @@
 
 # phantomgpu
 
-Run Python scripts, modules, and training jobs on Google Colab GPUs directly from your laptop terminal or Python code, using your existing Colab compute units without opening a browser notebook. `phantomgpu` provisions a GPU runtime through Google's Colab API, packs and uploads your project, streams stdout/stderr live, fetches the output paths you ask for, and deletes the runtime on exit so it never sits idle burning units.
+Run Python scripts, modules, and training jobs on Google Colab GPUs directly from your laptop terminal or Python code, using your existing Colab compute units without opening a browser notebook. `phantomgpu` provisions a GPU runtime through Google's Colab API, packs and uploads your project, streams stdout/stderr live, fetches the output paths you ask for, and deletes the runtime on exit.
 
 ## Requirements
 
@@ -88,6 +88,36 @@ phantomgpu run --gpu t4 -m \
 | `--max-hours FLOAT` | `6.0` | Hard wall-clock limit enforced on the runtime by the watchdog. |
 | `--shape SHAPE` | `SHAPE_STANDARD` | Colab runtime shape (e.g. `SHAPE_STANDARD`, `SHAPE_HIGHMEM`). |
 
+### Serve an LLM
+
+```bash
+phantomgpu serve Qwen/Qwen2.5-0.5B-Instruct --gpu t4
+```
+
+Once vLLM is ready, `serve` prints the local OpenAI-compatible base URL and shows the session key once as an `export PHANTOMGPU_API_KEY=...` command. Run that export in the shell that will run your client. The key is also stored in `~/.config/phantomgpu/endpoints.json` (mode `0600`), or under `PHANTOMGPU_HOME` if set. Shutdown removes the endpoint record.
+
+With the `openai` package installed, run this in the client shell:
+
+```python
+import os
+
+from openai import OpenAI
+
+client = OpenAI(
+    base_url="http://127.0.0.1:8765/v1",
+    api_key=os.environ["PHANTOMGPU_API_KEY"],
+)
+response = client.chat.completions.create(
+    model="Qwen/Qwen2.5-0.5B-Instruct",
+    messages=[{"role": "user", "content": "Explain what a GPU does in one sentence."}],
+)
+print(response.choices[0].message.content)
+```
+
+The local chat app discovers the URL, model, and key from the endpoint record when `COLAB_BASE_URL` is unset. Run `python examples/chat_app/chat_app.py`, open `http://127.0.0.1:7860`, and choose **Colab GPU (phantomgpu serve)**.
+
+The relay forwards requests to vLLM over the Jupyter kernel channel. Both servers listen on loopback, with no tunnel or public endpoint. The relay handles one request at a time by design. A request that waits longer than 300 seconds gets HTTP 503 with the message `relay busy`. Press Ctrl-C in the `serve` terminal to stop the relay and delete the Colab GPU runtime.
+
 ### List and delete runtimes
 
 ```bash
@@ -133,9 +163,7 @@ with client.runtime(device) as rt:
 
 The `with` block always deletes the runtime on normal exit, exceptions, or `KeyboardInterrupt`.
 
-## Safety: never leak a GPU
-
-`phantomgpu` is built around ensuring a Colab runtime is never left silently burning compute units:
+## Runtime cleanup
 
 - **Owned-runtime journal:** before sending the create request, `phantomgpu` records the runtime in `~/.config/phantomgpu/runtimes.json` (mode `0600`, protected by `fcntl.flock` and atomic writes). Normal exit, exceptions, `Ctrl-C`, and `SIGTERM` all delete the runtime — even if interrupted mid-provisioning before the runtime name is returned.
 - **Auto-cleanup of orphans on every command:** every command except `setup` and `login` reconciles the journal against Colab's active runtimes, prunes gone entries, and automatically deletes any attached runtime whose owning local process is no longer alive.
@@ -154,14 +182,16 @@ Measured against a real Google Colab account:
   phantomgpu run --gpu t4 -m --requirements requirements-colab.txt --exclude 'data/**' --fetch outputs malaria_detection.train -- --data-dir data/cell_images --output-dir outputs --epochs 2 --download
   ```
   Downloaded the 350 MB dataset on Colab, trained 2 epochs, and returned `model.pt` + `metrics.json` in **2 min 39 s**, best validation accuracy **96.99%**.
+- serve with Qwen/Qwen2.5-0.5B-Instruct on a T4: ready in 352 s (GPU start, vLLM install, model load); chat completion in 1.80 s; streaming first token in 0.86 s, then about 123 tokens/s; Ctrl-C left no runtime, endpoint record or journal entry.
 - **Live test suite** (`PHANTOMGPU_LIVE=1 pytest tests/live -v`): **2 passed in 51 s**.
 
 ## Limitations
 
 - **Beta API:** `phantomgpu` uses Google's documented Colab API (`colaboratory.googleapis.com/v1beta`), which is in beta and may change.
 - **No real compute-unit balance:** only Colab's private API exposes the exact balance; `phantomgpu` does not call private endpoints.
-- **Attached mode only:** jobs stop if your laptop sleeps or disappears (the watchdog ends the job after 10 minutes without a heartbeat). Detached jobs (`--detach`) are planned for v0.4.
-- **No `serve` command yet:** `phantomgpu serve` (an OpenAI-compatible LLM endpoint) is planned for v0.3.
+- **Attached mode only.** The watchdog stops user processes after 10 minutes without a heartbeat. When the laptop disappeared in a live measurement, Colab reclaimed the idle runtime about 20 minutes later, so up to about 20 minutes of GPU time can still be billed. Detached jobs (`--detach`) are planned for v0.4.
+- `serve` handles one request at a time.
+- The first `serve` start takes about 5–6 minutes, including vLLM installation on the runtime.
 - **100 MB upload/download cap:** file transfers go through the Jupyter contents API and reject files larger than 100 MB. Exclude local datasets with `--exclude` and pull large datasets or weights inside the runtime (e.g. from Hugging Face Hub or a URL).
 - **Bring your own OAuth client:** while the app is unverified, sign-in requires your own Google Cloud Desktop OAuth client (or a shared client where you are listed as a test user).
 
@@ -172,7 +202,7 @@ If you want to serve a Hugging Face LLM from a Colab GPU without creating a Goog
 - [notebooks/colab_serve_hf.ipynb](https://github.com/mauryasameer/phantomgpu/blob/main/notebooks/colab_serve_hf.ipynb): runs vLLM behind a `cloudflared` tunnel with a GPU memory fit check and API key authentication.
 - [examples/chat_app/](https://github.com/mauryasameer/phantomgpu/tree/main/examples/chat_app/): local streaming chat UI ([chat_app.py](https://github.com/mauryasameer/phantomgpu/blob/main/examples/chat_app/chat_app.py), [smoke_endpoint.py](https://github.com/mauryasameer/phantomgpu/blob/main/examples/chat_app/smoke_endpoint.py), [.env.example](https://github.com/mauryasameer/phantomgpu/blob/main/examples/chat_app/.env.example)) supporting Colab and local Ollama backends, plus an estimated compute-unit bar.
 
-Note: this fallback exposes the notebook's model server through a `cloudflared` quick tunnel. Colab's FAQ lists "connecting to remote proxies" among restricted activities, so treat the tunnel as a grey area: keep it for short, personal sessions and stop the runtime when you are done. The upcoming `phantomgpu serve` (v0.3) is designed to reach the model through Colab's own runtime proxy instead, without a tunnel.
+Note: this fallback exposes the notebook's model server through a `cloudflared` quick tunnel. Colab's FAQ lists "connecting to remote proxies" among restricted activities, so treat the tunnel as a grey area: keep it for short, personal sessions and stop the runtime when you are done.
 
 ## Fair use
 

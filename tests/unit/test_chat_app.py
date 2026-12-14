@@ -3,8 +3,10 @@ from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from http.client import HTTPConnection, HTTPMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from threading import Thread
 
+import chat_app
 import pytest
 from chat_app import ComputeMeter, Handler
 
@@ -53,6 +55,9 @@ def upstream_url(request: pytest.FixtureRequest) -> Iterator[str]:
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             if body.get("stream") is not True:
                 self.send_error(400)
+                return
+            if body.get("model") == "served-model" and self.headers.get("Authorization") != "Bearer fake-test-key":
+                self.send_error(401)
                 return
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -138,6 +143,89 @@ def test_chat_relays_upstream_sse(chat_server: ThreadingHTTPServer, hostname: st
     assert status == 200
     assert headers.get_content_type() == "text/event-stream"
     assert body == CHAT_STREAM
+
+
+@pytest.fixture
+def serve_endpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, upstream_url: str) -> Path:
+    monkeypatch.setattr(chat_app, "HERE", tmp_path)
+    monkeypatch.setenv("PHANTOMGPU_HOME", str(tmp_path))
+    endpoint = tmp_path / "endpoints.json"
+    endpoint.write_text(json.dumps({
+        "base_url": f"{upstream_url}/v1",
+        "model": "served-model",
+        "runtime": "runtimes/fake",
+        "pid": 123,
+        "started_at": 1_000,
+        "api_key": "fake-test-key",
+    }), encoding="utf-8")
+    return endpoint
+
+
+def test_discovers_serve_model(
+    chat_server: ThreadingHTTPServer, serve_endpoint: Path, monkeypatch: pytest.MonkeyPatch, upstream_url: str
+) -> None:
+    monkeypatch.delenv("COLAB_BASE_URL")
+
+    status, _, body = request_chat(chat_server, "GET", "/api/models")
+
+    assert status == 200
+    assert json.loads(body) == {"backends": [{
+        "name": "Colab GPU (phantomgpu serve)",
+        "host": upstream_url.removeprefix("http://"),
+        "models": ["served-model"],
+    }]}
+
+    serve_endpoint.unlink()
+    status, _, body = request_chat(chat_server, "GET", "/api/models")
+
+    assert status == 200
+    assert json.loads(body) == {"backends": []}
+
+
+def test_chat_uses_serve_credentials(
+    chat_server: ThreadingHTTPServer,
+    serve_endpoint: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.delenv("COLAB_BASE_URL")
+    caplog.set_level("INFO", logger="chat_app")
+    payload = json.loads(CHAT_REQUEST)
+    payload.update(backend="Colab GPU (phantomgpu serve)", model="served-model")
+
+    status, _, body = request_chat(
+        chat_server,
+        "POST",
+        "/api/chat",
+        headers={"Content-Type": "application/json"},
+        body=json.dumps(payload).encode(),
+    )
+
+    assert status == 200
+    assert body == CHAT_STREAM
+    assert "fake-test-key" not in caplog.text
+
+
+@pytest.mark.parametrize("source", ["environment", "dotenv"])
+def test_explicit_colab_url_takes_precedence(
+    chat_server: ThreadingHTTPServer,
+    serve_endpoint: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    upstream_url: str,
+    source: str,
+) -> None:
+    if source == "dotenv":
+        monkeypatch.delenv("COLAB_BASE_URL")
+        (serve_endpoint.parent / ".env").write_text(f"COLAB_BASE_URL={upstream_url}/v1\n", encoding="utf-8")
+
+    status, _, body = request_chat(chat_server, "GET", "/api/models")
+
+    assert status == 200
+    assert json.loads(body) == {"backends": [{
+        "name": "Colab GPU",
+        "host": upstream_url.removeprefix("http://"),
+        "models": ["test-model"],
+    }]}
 
 
 @pytest.mark.parametrize(
